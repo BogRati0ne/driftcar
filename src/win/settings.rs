@@ -10,7 +10,7 @@ pub struct Slider { pub key: &'static str, pub name: &'static str, pub min: u32,
 const fn sl(key: &'static str, name: &'static str, min: u32, max: u32) -> Slider { Slider { key, name, min, max, def: 100, unit: "%" } }
 
 /// Ползунки в процентах; 100 = как задумано. Порядок = порядок в окне.
-pub const SLIDERS: [Slider; 13] = [
+pub const SLIDERS: [Slider; 14] = [
     sl("size_pct", "Размер машинки", 50, 200),
     sl("aggr", "Реакция на музыку", 40, 200),
     sl("speed", "Скорость", 50, 170),
@@ -24,12 +24,14 @@ pub const SLIDERS: [Slider; 13] = [
     sl("fire_rate", "Частота выстрелов", 0, 200),
     Slider { key: "cars", name: "Сколько машин", min: 1, max: 6, def: 3, unit: "" },
     sl("dist", "Дистанция в строю", 80, 200),
+    Slider { key: "road", name: "Видимость дороги", min: 30, max: 100, def: 92, unit: "%" },
 ];
 pub const SIZE: usize = 0;
 pub const AGGR: usize = 1;
 pub const MARKS: usize = 5;
 pub const CARS: usize = 11;
 pub const DIST: usize = 12;
+pub const ROAD: usize = 13;
 
 pub const SILENT: u32 = u32::MAX;
 pub struct Settings {
@@ -42,6 +44,7 @@ pub struct Settings {
     pub screen: Mutex<String>, // имя монитора, пусто = все
     pub vals: [AtomicU32; SLIDERS.len()],
     pub test_pop: AtomicBool,
+    pub race: AtomicBool, pub road: AtomicUsize, // дрифт-гонка и вид дороги
     pub lamps: AtomicBool,              // фары
     pub drive: AtomicBool,              // человек за рулём (или просится)
     pub neon: Mutex<Vec<(usize, usize)>>, // (скин, цвет)
@@ -51,7 +54,7 @@ pub static SET: Settings = Settings {
     on_top: AtomicBool::new(true), paused: AtomicBool::new(false), quit: AtomicBool::new(false), follow: AtomicBool::new(false),
     plan: AtomicUsize::new(0), auto_update: AtomicBool::new(true),
     skins: Mutex::new(vec![]), skins_rev: AtomicU32::new(1), repo: Mutex::new(String::new()), source: AtomicUsize::new(0), route: AtomicUsize::new(0), trouble: AtomicU32::new(0), screen: Mutex::new(String::new()),
-    vals: { let mut v = [const { AtomicU32::new(100) }; SLIDERS.len()]; let mut i = 0; while i < SLIDERS.len() { v[i] = AtomicU32::new(SLIDERS[i].def); i += 1; } v }, test_pop: AtomicBool::new(false), lamps: AtomicBool::new(false), drive: AtomicBool::new(false), neon: Mutex::new(vec![]), heard: AtomicU32::new(SILENT),
+    vals: { let mut v = [const { AtomicU32::new(100) }; SLIDERS.len()]; let mut i = 0; while i < SLIDERS.len() { v[i] = AtomicU32::new(SLIDERS[i].def); i += 1; } v }, test_pop: AtomicBool::new(false), race: AtomicBool::new(false), road: AtomicUsize::new(0), lamps: AtomicBool::new(false), drive: AtomicBool::new(false), neon: Mutex::new(vec![]), heard: AtomicU32::new(SILENT),
 };
 
 pub fn val(i: usize) -> f32 { SET.vals[i].load(Relaxed) as f32 / 100.0 }
@@ -107,6 +110,8 @@ pub fn load() {
         match k {
             "on_top" => SET.on_top.store(n != 0, Relaxed),
             "auto_update" => SET.auto_update.store(n != 0, Relaxed),
+            "race" => SET.race.store(n != 0, Relaxed),
+            "road_style" => SET.road.store(n.min(driftcar::race::ROADS.len() - 1), Relaxed),
             "lamps" => SET.lamps.store(n != 0, Relaxed),
             "follow" => SET.follow.store(n != 0, Relaxed),
             "source" => SET.source.store(n.min(SOURCES.len() - 1), Relaxed),
@@ -131,7 +136,7 @@ pub fn save() {
     let mut t = format!("on_top={}\nfollow={}\nplan={}\nauto_update={}\nskins={}\n", SET.on_top.load(Relaxed) as u8, SET.follow.load(Relaxed) as u8, SET.plan.load(Relaxed), SET.auto_update.load(Relaxed) as u8, keys.join(","));
     let neon: Vec<_> = SET.neon.lock().unwrap().iter().map(|n| format!("{}:{}", skin(n.0).key, glow::key(n.1))).collect();
     if !neon.is_empty() { t += &format!("neon={}\n", neon.join(",")); }
-    t += &format!("lamps={}\n", SET.lamps.load(Relaxed) as u8);
+    t += &format!("lamps={}\nrace={}\nroad_style={}\n", SET.lamps.load(Relaxed) as u8, SET.race.load(Relaxed) as u8, SET.road.load(Relaxed));
     t += &format!("source={}\nroute={}\n", SET.source.load(Relaxed), SET.route.load(Relaxed));
     let r = SET.repo.lock().unwrap().clone();
     if !r.is_empty() { t += &format!("repo={r}\n"); }

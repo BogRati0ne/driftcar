@@ -1,7 +1,7 @@
 //! Значок в трее и меню. Живёт в своём потоке, чтобы машинка не замирала при открытом меню.
 use super::panel;
 use super::settings::{self, SET};
-use driftcar::{route::ROUTES, skins::Art, world::PLANS};
+use driftcar::{race::ROADS, route::ROUTES, skins::Art, world::PLANS};
 use std::sync::atomic::Ordering::Relaxed;
 use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::*;
@@ -112,6 +112,10 @@ unsafe fn menu(h: HWND) {
     item(m, 5, SET.follow.load(Relaxed), "Ехать за курсором");
     item(m, 11, SET.lamps.load(Relaxed), "Фары (ночной режим)");
     item(m, 12, SET.drive.load(Relaxed), "Порулить самому\tCtrl+Alt+D");
+    item(m, 13, SET.race.load(Relaxed), "Дрифт-гонка");
+    let road = SET.road.load(Relaxed);
+    let v: Vec<_> = ROADS.iter().enumerate().map(|(i, s)| (130 + i, i == road, *s)).collect();
+    if SET.race.load(Relaxed) { sub("Дорога в гонке", &v); }
     let src = SET.source.load(Relaxed);
     let v: Vec<_> = settings::SOURCES.iter().enumerate().map(|(i, s)| (100 + i, i == src, *s)).collect();
     sub("Под что катаются", &v);
@@ -149,9 +153,11 @@ unsafe fn menu(h: HWND) {
         5 => { SET.follow.fetch_xor(true, Relaxed); }
         11 => { SET.lamps.fetch_xor(true, Relaxed); }
         12 => { SET.drive.fetch_xor(true, Relaxed); }
+        13 => { SET.race.fetch_xor(true, Relaxed); }
         6 => panel::open(0),
         100..=109 => SET.source.store((id - 100).min(2), Relaxed),
         110..=125 => settings::set_route(id - 110),
+        130..=139 => SET.road.store((id - 130).min(ROADS.len() - 1), Relaxed),
         8 => panel::open(2),
         10 => { panel::open(3); super::update::check_now(); }
         61..=66 => settings::put(settings::CARS, id as u32 - 60),

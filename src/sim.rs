@@ -64,7 +64,8 @@ pub struct Hands { pub gas: f32, pub brake: f32, pub steer: f32, pub hand: bool 
 pub struct Track { pub x: f32, pub y: f32, pub phi: f32, pub v: f32, pub omega: f32, pub beta: f32 }
 
 pub struct Sim {
-    pub hands: Option<Hands>, was_gas: f32, // ведёт человек
+    pub hands: Option<Hands>, was_gas: f32, // едет от руля: человек или водитель гонки
+    pub human: bool, // за рулём человек, над машиной стрелка
     pub track: Option<Track>, pub locked: f32, // 1 = стоит на своём месте в строю
     pub dodge: (f32, f32),                     // уклонение: добавка к рулю и множитель скорости
     pub zones: Vec<([f32; 2], f32)>,           // круги соседей
@@ -96,7 +97,7 @@ impl Sim {
         let r = rects[0];
         let (ky, kz) = if top_view { (1.0, 0.0) } else { (KY, KZ) };
         Sim {
-            hands: None, was_gas: 0.0, track: None, locked: 0.0, dodge: (0.0, 1.0), zones: vec![], ghost: false, mute: false, fired: vec![], smoke_cap: 260.0, pad: 0.0, min_r: 0.0, carousel: false, tight: 1.0, flip: 1.0, trail: vec![], tail: vec![],
+            hands: None, human: false, was_gas: 0.0, track: None, locked: 0.0, dodge: (0.0, 1.0), zones: vec![], ghost: false, mute: false, fired: vec![], smoke_cap: 260.0, pad: 0.0, min_r: 0.0, carousel: false, tight: 1.0, flip: 1.0, trail: vec![], tail: vec![],
             scale, ky, kz, rects, x: (r.x0 + r.x1) / 2.0, y: (r.y0 + r.y1) / 2.0 / ky, phi: 0.45, v: 0.0, omega: 0.0,
             beta: 0.0, yaw: 0.0, mode: Mode::Park, timer: 0.0, in_mode: 0.0, dir: 1.0, center: [0.0; 2], radius: 1.0, angle: 0.8, dizzy: 0.0,
             target: [0.0; 2], cursor_in: None, cur: None, cur_v: [0.0; 2], still: 0.0, slide: 0.0, anchor: [0.0; 2], roam: [0.0; 2], roam_t: 0.0, roll: 0.0, roll_v: 0.0, pitch: 0.0, pitch_v: 0.0, steer: 0.0, spin: 0.0, brake: 0.0, lights: 0.0, kick: 0.0,
@@ -683,7 +684,7 @@ impl Sim {
     }
     /// Отпустили руль: дальше едет сама.
     pub fn release(&mut self) {
-        self.hands = None; self.mute = false;
+        self.hands = None; self.human = false; self.mute = false;
         if self.v < 0.0 { self.v = -self.v; self.phi = wrap(self.phi + std::f32::consts::PI); self.beta = 0.0; self.v *= 0.2; }
         self.beta = self.beta.clamp(-1.4, 1.4);
         self.last_wheels = None;
@@ -705,6 +706,21 @@ impl Sim {
     pub fn zone(&self) -> ([f32; 2], f32) {
         if self.mode == Mode::Drift { (self.center, self.radius) }
         else { ([self.x + self.phi.cos() * self.v * 0.6, self.y + self.phi.sin() * self.v * 0.6], self.scale) }
+    }
+
+    /// Поставить на место и сразу ехать; всё, что летело вокруг, забыть.
+    pub fn place(&mut self, p: [f32; 2], phi: f32, v: f32) {
+        (self.x, self.y, self.phi, self.v) = (p[0], p[1], phi, v);
+        self.beta = 0.0; self.yaw = 0.0; self.omega = 0.0; self.last_wheels = None; self.track = None; self.cur = None;
+        self.smoke.clear(); self.sparks.clear(); self.flames.clear(); self.skids.clear();
+    }
+    /// Камера поехала: сдвинуть машину вместе со всем, что вокруг неё летает.
+    pub fn shift(&mut self, d: [f32; 2]) {
+        self.x += d[0]; self.y += d[1];
+        for p in &mut self.smoke { p.x += d[0]; p.y += d[1]; }
+        for p in &mut self.flames { p.x += d[0]; p.y += d[1]; }
+        for p in &mut self.sparks { p.x += d[0]; p.y += d[1]; p.px += d[0]; p.py += d[1]; }
+        for w in self.last_wheels.iter_mut().flatten() { w[0] += d[0]; w[1] += d[1]; }
     }
 
     /// Пробный выстрел из окна настроек.

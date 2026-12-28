@@ -5,6 +5,7 @@
 //! он едет на долю секунды впереди и оставляет запись пути, а каждая машина удерживает
 //! на этой записи своё место обычной физикой (руль, газ, инерция), а не приклеена к ней.
 use crate::audio::Features;
+use crate::race::Race;
 use crate::route::{Route, FREE, MIX};
 use crate::sim::{Hands, Mode, Rect, Rng, Sim, Track, Tune};
 use std::collections::VecDeque;
@@ -38,6 +39,7 @@ pub struct World {
     pub driver: Option<(usize, Hands)>, // какой машиной управляет человек
     drove: Option<usize>, guest: Option<[f32; 4]>,
     tempers: Vec<Temper>, shot: (u32, u32), calm: f32, pub salvos: u32,
+    pub racing: bool, pub race: Option<Race>, pub width: f32, // дрифт-гонка и ширина всего холста
     pub route: usize, // номер в ROUTES
     lane: Option<Lane>, mix: usize, mix_t: f32, place: usize,
     pub cars: Vec<Sim>,
@@ -71,7 +73,7 @@ impl World {
         let mut ghost = Sim::new(rects.clone(), scale, top_view, seed ^ 0x5bd1e995);
         ghost.ghost = true;
         World {
-            driver: None, drove: None, guest: None, tempers: vec![], shot: (0, 0), calm: 4.0, salvos: 0, route: FREE, lane: None, mix: 1, mix_t: 0.0, place: 0,
+            driver: None, drove: None, guest: None, tempers: vec![], shot: (0, 0), calm: 4.0, salvos: 0, racing: false, race: None, width: rects.iter().map(|r| r.x1).fold(0.0, f32::max), route: FREE, lane: None, mix: 1, mix_t: 0.0, place: 0,
             cars: vec![Sim::new(rects, scale, top_view, seed)], ghost, path: VecDeque::new(), dist: 0.0, style: Style::Solo, fresh: true,
             slots: vec![0], backs: vec![], gap: 2.4, hold: 0.0, beats: 0, drops: 0, was_follow: false, plan: 0, spacing: 1.0, rng: Rng(seed.wrapping_mul(31) | 1), seed,
         }
@@ -119,6 +121,8 @@ impl World {
     }
     /// Сменились экраны. shift — на сколько сдвинулось начало координат, чтобы машины остались на месте.
     pub fn set_screen(&mut self, rects: Vec<Rect>, shift: [f32; 2]) {
+        self.race = None; // дорога построится заново под новый экран
+        self.width = rects.iter().map(|r| r.x1).fold(0.0, f32::max);
         let mut lost = vec![];
         for (i, c) in self.cars.iter_mut().chain([&mut self.ghost]).enumerate() {
             if c.set_screen(rects.clone(), shift) { lost.push(i); }
@@ -131,7 +135,7 @@ impl World {
     pub fn pop_now(&mut self) { for c in &mut self.cars { c.pop_now(); } }
     /// Сообщить курсор до проверки idle: движение мыши должно будить припаркованных.
     pub fn peek_cursor(&mut self, c: Option<[f32; 2]>) { if self.cars.len() == 1 { self.cars[0].set_cursor(c); } else { self.ghost.set_cursor(c); } }
-    pub fn idle(&self) -> bool { self.cars.iter().all(|c| c.idle()) && (self.cars.len() == 1 || !self.ghost.woken()) }
+    pub fn idle(&self) -> bool { !self.racing && self.race.is_none() && self.cars.iter().all(|c| c.idle()) && (self.cars.len() == 1 || !self.ghost.woken()) }
 
     /// Поместится ли синхронный строй хотя бы на небольшой дуге.
     fn sync_fits(&self) -> bool {
@@ -195,9 +199,39 @@ impl World {
         }
     }
 
+    /// Кадр гонки.
+    fn race(&mut self, dt: f32, f: &Features, hands: Option<(usize, Hands)>) {
+        let area = self.ghost.rects[0];
+        if !self.race.as_ref().is_some_and(|r| r.fits(&self.cars[0])) {
+            self.seed = self.seed.wrapping_add(0x9e3779b97f4a7c15);
+            self.race = Some(Race::new(&mut self.cars, area, self.seed));
+        }
+        self.drove = hands.map(|h| h.0); self.guest = None;
+        self.shots(dt, f, true);
+        let Some(mut r) = self.race.take() else { return };
+        r.step(&mut self.cars, hands, self.spacing, dt, f, area, self.width);
+        self.race = Some(r);
+        self.separate(dt);
+    }
+    /// Гонка кончилась: стены на место, кто остался за экраном, возвращается.
+    fn unrace(&mut self) {
+        self.drove = None; self.lane = None; self.fresh = true;
+        for i in 0..self.cars.len() {
+            self.cars[i].rects = self.ghost.rects.clone();
+            let (x, y) = (self.cars[i].x, self.cars[i].y * self.cars[i].ky);
+            if !self.ghost.rects.iter().any(|r| x > r.x0 && x < r.x1 && y > r.y0 && y < r.y1) {
+                let (p, phi, v) = (self.free_spot(i), self.cars[i].phi, self.cars[i].scale * 2.0);
+                self.cars[i].place([p.0, p.1], phi, v);
+            }
+            self.cars[i].release();
+        }
+    }
+
     /// Кадр. Машина, которой управляет человек, едет отдельно, остальные катаются без неё и её объезжают.
     pub fn step(&mut self, dt: f32, f: &Features, cursor: Option<[f32; 2]>) {
         let hands = self.driver.map(|(k, h)| (k.min(self.cars.len() - 1), h));
+        if self.racing { self.race(dt, f, hands); return; }
+        if self.race.take().is_some() || self.cars[0].rects.len() != self.ghost.rects.len() || self.cars[0].rects[0].x0 != self.ghost.rects[0].x0 { self.unrace(); }
         let now = hands.map(|h| h.0);
         if now != self.drove {
             if let Some(c) = self.drove.and_then(|k| self.cars.get_mut(k)) { c.release(); }
@@ -206,7 +240,7 @@ impl World {
         }
         let Some((k, h)) = hands else { self.guest = None; self.rest(dt, f, cursor); self.separate(dt); return };
         let mut c = self.cars.remove(k);
-        c.hands = Some(h);
+        c.hands = Some(h); c.human = true;
         c.dodge = (0.0, 1.0); c.zones.clear();
         c.step(dt, f);
         self.guest = Some([c.x, c.y, c.phi.cos() * c.v, c.phi.sin() * c.v]);

@@ -1,6 +1,6 @@
 //! Окно настроек с ползунками. Всё применяется сразу, пока двигаешь.
 use super::settings::{self, SET, SILENT, SLIDERS};
-use driftcar::world::PLANS;
+use driftcar::{race::ROADS, world::PLANS};
 use std::cell::RefCell;
 use std::sync::atomic::Ordering::Relaxed;
 use windows::core::{w, HSTRING, PCWSTR};
@@ -21,6 +21,9 @@ const HINT: &str = "Отметь одну или несколько, машин�
 const ID_SOURCE: usize = 210;
 const ID_LAMPS: usize = 211;
 const ID_DRIVE: usize = 212;
+const ID_RACE: usize = 213;
+const ID_RACE_ME: usize = 214;
+const ID_ROAD: usize = 215;
 const ID_AUTO: usize = 206;
 const ID_CHECK: usize = 207;
 const ID_REPO: usize = 208;
@@ -32,7 +35,7 @@ const SETPAGE: u32 = 0x415;
 const SETLINE: u32 = 0x417;
 
 #[derive(Default)]
-struct Ui { win: HWND, fresh: HWND, source: HWND, routes: HWND, ids: Vec<usize>, bars: Vec<HWND>, vals: Vec<HWND>, top: HWND, lamps: HWND, follow: HWND, plan: HWND, screen: HWND, status: HWND, tab: HWND, pages: Vec<(HWND, usize)>, auto: HWND, repo: HWND, upd: HWND, fonts: Vec<HFONT> }
+struct Ui { win: HWND, fresh: HWND, source: HWND, routes: HWND, ids: Vec<usize>, bars: Vec<HWND>, vals: Vec<HWND>, top: HWND, lamps: HWND, race: HWND, road: HWND, follow: HWND, plan: HWND, screen: HWND, status: HWND, tab: HWND, pages: Vec<(HWND, usize)>, auto: HWND, repo: HWND, upd: HWND, fonts: Vec<HFONT> }
 thread_local! { static UI: RefCell<Ui> = RefCell::new(Ui::default()); }
 
 pub fn window() -> HWND { UI.with(|u| u.try_borrow().map(|u| u.win).unwrap_or_default()) }
@@ -40,7 +43,7 @@ pub fn window() -> HWND { UI.with(|u| u.try_borrow().map(|u| u.win).unwrap_or_de
 unsafe fn text(h: HWND, s: &str) { let _ = SetWindowTextW(h, &HSTRING::from(s)); }
 fn shown(i: usize, v: u32) -> String { if v == 0 { "нет".into() } else { format!("{v}{}", SLIDERS[i].unit) } }
 
-/// page: 0 режимы, 1 настройки, 2 скины, 3 обновления
+/// page: 0 режимы, 1 настройки, 2 скины, 3 обновления, 4 дрифт-гонка
 pub unsafe fn open(page: usize) {
     let old = window();
     if !old.is_invalid() { show(page); let _ = ShowWindow(old, SW_RESTORE); let _ = SetForegroundWindow(old); return; }
@@ -74,7 +77,7 @@ pub unsafe fn open(page: usize) {
     let (stat, btn, tab) = (w!("STATIC"), w!("BUTTON"), WS_TABSTOP.0);
     let mut ui = Ui { win, fonts: vec![body, bold], ..Default::default() };
     ui.tab = add(w!("SysTabControl32"), "", tab, 12, 8, 676, 27, 300, body);
-    for (i, t) in ["Режимы", "Настройки", "Скины", "Обновления"].iter().enumerate() {
+    for (i, t) in ["Режимы", "Настройки", "Скины", "Обновления", "Дрифт-гонка"].iter().enumerate() {
         let mut t: Vec<u16> = t.encode_utf16().chain([0]).collect();
         let it = TCITEMW { mask: TCIF_TEXT, pszText: windows::core::PWSTR(t.as_mut_ptr()), ..Default::default() };
         SendMessageW(ui.tab, TCM_INSERTITEMW, WPARAM(i), LPARAM(&it as *const _ as isize));
@@ -153,6 +156,22 @@ pub unsafe fn open(page: usize) {
     add(stat, "или Ctrl+Alt+D. Щёлкни в другое окно, и машина снова поедет сама.", 0, 182, 400, 500, 20, 0, body);
     add(stat, "W A S D или стрелки: езда      Пробел: ручник      F: выстрел", 0, 20, 436, 640, 20, 0, body);
     add(stat, "L: фары      Tab: другая машина      Esc: отпустить руль", 0, 20, 458, 640, 20, 0, body);
+
+    // --- дрифт-гонка ---
+    page_now.set(4);
+    add(stat, "Бесконечная дорога прямо по рабочему столу", 0, 20, 46, 500, 22, 0, bold);
+    add(stat, "Машина держится на месте, а дорога выезжает ей навстречу из-за края экрана.", 0, 20, 72, 650, 20, 0, body);
+    ui.race = add(btn, "Включить дрифт-гонку", tab | BS_AUTOCHECKBOX as u32, 20, 106, 220, 24, ID_RACE, body);
+    add(btn, "Порулить в гонке", tab, 20, 142, 170, 30, ID_RACE_ME, body);
+    add(stat, "Без руля все машины едут сами.", 0, 204, 148, 440, 20, 0, body);
+    slider(settings::ROAD, 20, 190);
+    add(stat, "Дорога", 0, 365, 195, 60, 20, 0, body);
+    ui.road = combo(ID_ROAD, 425, 191, 230);
+    for p in ROADS { SendMessageW(ui.road, 0x143, WPARAM(0), LPARAM(HSTRING::from(p).as_ptr() as isize)); }
+    add(stat, "Клавиши", 0, 20, 238, 200, 22, 0, bold);
+    add(stat, "W A S D или стрелки: езда      Пробел: ручник      F: выстрел", 0, 20, 264, 640, 20, 0, body);
+    add(stat, "Tab: пересесть в другую машину      Esc: отпустить руль      Ctrl+Alt+D: снова за руль", 0, 20, 286, 640, 20, 0, body);
+    add(stat, "Число машин во вкладке «Режимы», скорость и угол заноса в «Настройках».", 0, 20, 324, 650, 20, 0, body);
     for (i, b, v) in rows { ui.ids.push(i); ui.bars.push(b); ui.vals.push(v); }
     ui.pages = pages.into_inner();
     UI.with(|u| *u.borrow_mut() = ui);
@@ -205,6 +224,9 @@ pub unsafe fn sync() {
     fill_screens();
     let (source, routes, lamps) = UI.with(|u| u.try_borrow().map(|u| (u.source, u.routes, u.lamps)).unwrap_or_default());
     SendMessageW(lamps, BM_SETCHECK, WPARAM(SET.lamps.load(Relaxed) as usize), LPARAM(0));
+    let (race, road) = UI.with(|u| u.try_borrow().map(|u| (u.race, u.road)).unwrap_or_default());
+    SendMessageW(road, 0x14E, WPARAM(SET.road.load(Relaxed)), LPARAM(0));
+    SendMessageW(race, BM_SETCHECK, WPARAM(SET.race.load(Relaxed) as usize), LPARAM(0));
     SendMessageW(source, 0x14E, WPARAM(SET.source.load(Relaxed)), LPARAM(0));
     let _ = InvalidateRect(routes, None, false);
     SendMessageW(plan, 0x14E, WPARAM(SET.plan.load(Relaxed)), LPARAM(0));
@@ -257,6 +279,12 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, l: LPARAM) -> LRE
                 ID_TOP => { SET.on_top.fetch_xor(true, Relaxed); settings::save(); sync(); }
                 ID_FOLLOW => { SET.follow.fetch_xor(true, Relaxed); settings::save(); sync(); status(); }
                 ID_LAMPS => { SET.lamps.fetch_xor(true, Relaxed); settings::save(); sync(); }
+                ID_RACE => { SET.race.fetch_xor(true, Relaxed); settings::save(); sync(); }
+                ID_RACE_ME => { // окно убираем, чтобы не закрывало дорогу
+                    SET.race.store(true, Relaxed); settings::save(); sync();
+                    let _ = ShowWindow(h, SW_MINIMIZE);
+                    SET.drive.store(true, Relaxed);
+                }
                 ID_DRIVE => SET.drive.store(true, Relaxed),
                 ID_AUTO => { SET.auto_update.fetch_xor(true, Relaxed); settings::save(); sync(); }
                 ID_CHECK => { take_repo(); super::update::check_now(); status(); }
@@ -274,6 +302,10 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, l: LPARAM) -> LRE
                 ID_PLAN if wp.0 >> 16 & 0xffff == 1 => {
                     let k = SendMessageW(HWND(l.0 as _), 0x147, WPARAM(0), LPARAM(0)).0;
                     if k >= 0 { SET.plan.store((k as usize).min(PLANS.len() - 1), Relaxed); settings::save(); }
+                }
+                ID_ROAD if wp.0 >> 16 & 0xffff == 1 => {
+                    let k = SendMessageW(HWND(l.0 as _), 0x147, WPARAM(0), LPARAM(0)).0;
+                    if k >= 0 { SET.road.store((k as usize).min(ROADS.len() - 1), Relaxed); settings::save(); }
                 }
                 ID_POP => SET.test_pop.store(true, Relaxed),
                 ID_RESET => {

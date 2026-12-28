@@ -5,6 +5,7 @@ use crate::skins::{camera, is_toon, skin as skin_of, Look};
 use crate::cartop::TopCar;
 use crate::fx::Fx;
 use crate::glow::{Glow, Lit};
+use crate::race::Race;
 use crate::sim::{Mode, Sim, Skid};
 
 const G: usize = 64; // тайл перерисовки
@@ -107,7 +108,10 @@ impl Scene {
         dirty.clear(); dirty.push(IRect { x0: 0, y0: 0, x1: self.w as i32, y1: self.h as i32 });
     }
 
-    pub fn frame(&mut self, cars: &mut [Sim], f: &Features, dt: f32, buf: &mut [u32], dirty: &mut Vec<IRect>) {
+    pub fn frame(&mut self, cars: &mut [Sim], f: &Features, dt: f32, buf: &mut [u32], dirty: &mut Vec<IRect>) { self.frame_on(None, cars, f, dt, buf, dirty) }
+
+    /// Кадр с дорогой под машинами, если идёт гонка.
+    pub fn frame_on(&mut self, road: Option<&Race>, cars: &mut [Sim], f: &Features, dt: f32, buf: &mut [u32], dirty: &mut Vec<IRect>) {
         dirty.clear();
         self.time += dt;
         let (w, h, gw, gh) = (self.w, self.h, self.gw, self.gh);
@@ -181,11 +185,12 @@ impl Scene {
             Lit {
                 size: if self.top_view { skin_of(k).size } else { 1.0 }, neon, lamp: self.lamp, power: 0.80 + 0.32 * self.bass,
                 colors: if neon > 0 { Glow::colors(neon, self.phase, f.beats) } else { vec![] },
-                mark: if c.hands.is_some() { 1.0 + c.time } else { 0.0 },
+                mark: if c.human { 1.0 + c.time } else { 0.0 },
             }
         }).collect();
 
         let mut cur = std::mem::take(&mut self.cur);
+        if let Some(r) = road { r.bounds(w as f32, h as f32, |a, b, x, y| mark(&mut cur, a, b, x, y)); }
         for (c, l) in cars.iter().zip(&lits) { self.glow.bounds(c, l, |a, b, x, y| mark(&mut cur, a, b, x, y)); }
         for s in &self.slots[..cars.len()] { mark(&mut cur, s.at.x0 as f32, s.at.y0 as f32, s.at.x1 as f32, s.at.y1 as f32); }
         for c in cars.iter() { Fx::fire_bounds(c, |a, b, x, y| mark(&mut cur, a, b, x, y)); }
@@ -214,6 +219,7 @@ impl Scene {
                     for (s, d) in skid[o + q.x0 as usize..o + q.x1 as usize].iter().zip(b.row(y, q.x0, q.x1)) { *d = if *s == 0 { 0 } else { skid_px(*s) }; }
                 }
             }}
+            if let Some(r) = road { r.draw(&mut b, w); }
             for c in cars { fx.draw_glow(&mut b, c); }
             for &i in order { blit(&mut b, &slots[i], true); }
             for (c, l) in cars.iter().zip(lits) { glow.ground(&mut b, c, l); }
