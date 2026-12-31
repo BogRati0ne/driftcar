@@ -6,6 +6,7 @@ use crate::cartop::TopCar;
 use crate::fx::Fx;
 use crate::glow::{Glow, Lit};
 use crate::sim::{Mode, Sim, Skid};
+use crate::tree::{shine, Spot, COLORS as STRING};
 
 const G: usize = 64; // тайл перерисовки
 
@@ -52,7 +53,7 @@ pub struct Scene {
     pub skid_life: f32, // секунд, 0 = следов нет
     glow: Glow, lamp: f32, phase: f32, bass: f32,
     pub lamps: bool,        // фары включены
-    pub road: Option<crate::game::Ribbon>, pub labels: Vec<crate::game::Label>, pub under: Vec<crate::game::Label>, under_was: Vec<crate::game::Label>, // мини-игра: дорога под машиной и табло поверх всего
+    pub road: Option<crate::game::Ribbon>, pub labels: Vec<crate::game::Label>, pub under: Vec<crate::game::Label>, under_was: Vec<crate::game::Label>, pub garland: Option<crate::tree::Garland>, hit: (u32, f32), // мини-игра: дорога под машиной и табло поверх всего
     pub neon: Vec<usize>,   // цвет неона для каждого скина из skins
 }
 
@@ -74,7 +75,7 @@ impl Scene {
             w, h, skid: vec![0; w * h], tw, live: vec![false; tw * th], faded: vec![0.0; tw * th], cursor: 0, time: 0.0,
             gw: w.div_ceil(G), gh: h.div_ceil(G), cur: vec![false; w.div_ceil(G) * h.div_ceil(G)], prev: vec![false; w.div_ceil(G) * h.div_ceil(G)],
             slots: vec![], tops: vec![], fx: Fx::new(), top_view: true, threads: std::env::var("DRIFTCAR_THREADS").ok().and_then(|v| v.parse().ok()).unwrap_or_else(|| std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).clamp(1, 4))),
-            skins: vec![0], skid_life: 13.0, glow: Glow::new(), lamp: 0.0, phase: 0.0, bass: 0.0, lamps: false, neon: vec![], road: None, labels: vec![], under: vec![], under_was: vec![],
+            skins: vec![0], skid_life: 13.0, glow: Glow::new(), lamp: 0.0, phase: 0.0, bass: 0.0, lamps: false, neon: vec![], road: None, labels: vec![], under: vec![], under_was: vec![], garland: None, hit: (0, 0.0),
         }
     }
 
@@ -158,7 +159,7 @@ impl Scene {
 
         // --- машины: каждая рисуется в свой спрайт, если их много — в несколько потоков ---
         let skins: Vec<usize> = (0..cars.len()).map(|i| self.skins[i % self.skins.len()]).collect();
-        for &k in &skins { if !is_toon(k) && !self.tops.iter().any(|t| t.0 == k) { self.tops.push((k, TopCar::new(&skin_of(k).look, skin_of(k).wheels))); } }
+        for &k in &skins { if !is_toon(k) && !self.tops.iter().any(|t| t.0 == k) { self.tops.push((k, TopCar::new(&skin_of(k).look, skin_of(k).wheels, skin_of(k).lights))); } }
         while self.slots.len() < cars.len() { self.slots.push(Slot { car: CarRenderer::new(), sprite: Sprite { size: 0, argb: vec![], shadow: vec![] }, at: IRect::EMPTY }); }
         let (tops, cam) = (&self.tops, camera(self.top_view));
         let draw = |sim: &Sim, slot: &mut Slot, skin: usize| {
@@ -185,8 +186,24 @@ impl Scene {
         self.lamp = if self.lamps { (self.lamp + dt / 0.25).min(1.0) } else { (self.lamp - dt / 0.25).max(0.0) };
         if cars.iter().any(|c| c.mode != Mode::Park) { self.phase += dt; }
         self.bass += (f.bass - self.bass) * (1.0 - (-dt / 0.05).exp());
+        if f.beats != self.hit.0 { self.hit = (f.beats, 1.0); }
+        self.hit.1 *= (-dt / 0.16).exp();
+        // машина в гирлянде: лампочки переливаются, а вокруг лежит их разноцветный свет
+        let strung: Vec<Vec<Spot>> = cars.iter().zip(&skins).map(|(c, &k)| {
+            let Some((_, t)) = self.tops.iter().find(|t| t.0 == k && !t.1.bulbs.is_empty()) else { return vec![] };
+            let (s, (sn, cs)) = (c.scale * if self.top_view { skin_of(k).size } else { 1.0 }, c.heading().sin_cos());
+            let p = c.sprite_center();
+            t.bulbs.iter().enumerate().map(|(i, b)| {
+                let a = shine(i, self.phase, f.beats, self.hit.1);
+                Spot { x: p[0] + (b.x * cs - b.y * sn) * s, y: p[1] + (b.x * sn + b.y * cs) * s, r: s * (0.085 + 0.055 * a), col: b.col, a: a * a * 1.0 }
+            }).collect()
+        }).collect();
         let lits: Vec<Lit> = cars.iter().zip(&skins).enumerate().map(|(i, (c, &k))| {
             let neon = self.neon.get(i % self.skins.len()).copied().unwrap_or(0);
+            if neon == 0 && !strung[i].is_empty() {
+                let colors = (0..256).map(|j| { let q = (j as f32 / 256.0 * 10.0 + self.phase * 0.35).rem_euclid(5.0); let (a, b, u) = (STRING[q as usize % 5], STRING[(q as usize + 1) % 5], q.fract()); std::array::from_fn(|e| a[e] + (b[e] - a[e]) * u) }).collect();
+                return Lit { size: if self.top_view { skin_of(k).size } else { 1.0 }, neon: 1, lamp: self.lamp, power: 0.62 + 0.30 * self.bass, colors, mark: if c.hands.is_some() && !c.letgo && self.road.is_none() { 1.0 + c.time } else { 0.0 } };
+            }
             Lit {
                 size: if self.top_view { skin_of(k).size } else { 1.0 }, neon, lamp: self.lamp, power: 0.80 + 0.32 * self.bass,
                 colors: if neon > 0 { Glow::colors(neon, self.phase, f.beats) } else { vec![] },
@@ -202,6 +219,7 @@ impl Scene {
             let (n, m) = (((b[0] - a[0]).hypot(b[1] - a[1]) / 24.0).ceil().max(1.0), c.scale * 0.55);
             for i in 0..=n as usize { let u = i as f32 / n; let (x, y) = (a[0] + (b[0] - a[0]) * u, a[1] + (b[1] - a[1]) * u); mark(&mut cur, x - m, y - m, x + m, y + m); }
         } }
+        if let Some(g) = &self.garland { g.bounds(|a, b, x, y| mark(&mut cur, a, b, x, y)); }
         if let Some(r) = &self.road { r.bounds(|a, b, x, y| mark(&mut cur, a, b, x, y)); }
         for l in &self.labels { mark(&mut cur, l.x as f32, l.y as f32, (l.x + l.w) as f32, (l.y + l.h()) as f32); }
         let smoke = self.fx.prepare(cars, w, h, |a, b, x, y| mark(&mut cur, a, b, x, y));
@@ -219,7 +237,7 @@ impl Scene {
         order.sort_by(|a, b| cars[*a].y.total_cmp(&cars[*b].y));
         let rects: Vec<IRect> = self.slots[..cars.len()].iter().map(|s| s.at).collect();
         let (slots, fx, skid, cars, glow, lits) = (&self.slots, &self.fx, &self.skid, &*cars, &self.glow, &lits);
-        let (todo_r, order, rects, flashes, road, labels, under) = (&todo, &order, &rects, &flashes, &self.road, &self.labels, &self.under);
+        let (todo_r, order, rects, flashes, road, labels, under, garland, strung) = (&todo, &order, &rects, &flashes, &self.road, &self.labels, &self.under, &self.garland, &strung);
         let compose = move |mut b: Band| {
             for gy in b.y0 as usize / G..(b.y1 as usize).div_ceil(G) { for gx in 0..gw {
                 if !todo_r[gy * gw + gx] { continue; }
@@ -246,10 +264,13 @@ impl Scene {
             for (c, l) in cars.iter().zip(lits) { glow.ground(&mut b, c, l); }
             for &i in order { blit(&mut b, &slots[i], false); }
             for (c, l) in cars.iter().zip(lits) { glow.top(&mut b, c, l); }
+            for l in strung { for s in l { s.draw(&mut b); } }
+            if let Some(g) = garland { g.wires(&mut b, false); }
             for c in cars { draw_tow(&mut b, c); }
             let cover = |n: usize, x: i32, y: i32| { let r = rects[n]; if x < r.x0 || y < r.y0 || x >= r.x1 || y >= r.y1 { 0 } else { slots[n].sprite.argb[((y - r.y0) * (r.x1 - r.x0) + x - r.x0) as usize] >> 24 } };
             fx.draw_smoke(&mut b, smoke, rects, cover, flashes);
             for c in cars { fx.draw_fire(&mut b, c); }
+            if let Some(g) = garland { if let Some(l) = &g.tree { l.draw(&mut b); } g.wires(&mut b, true); g.lights(&mut b); }
             for l in labels { l.draw(&mut b); }
         };
         let busy = todo.iter().filter(|t| **t).count();

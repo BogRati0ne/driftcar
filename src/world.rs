@@ -5,7 +5,8 @@
 //! он едет на долю секунды впереди и оставляет запись пути, а каждая машина удерживает
 //! на этой записи своё место обычной физикой (руль, газ, инерция), а не приклеена к ней.
 use crate::audio::{Features, CALM};
-use crate::route::{Route, DRIFTER, FREE, MIX};
+use crate::route::{Route, DRIFTER, FREE, MIX, XMAS};
+use crate::tree::{Swing, Wind};
 use crate::sim::{Hands, Mode, Rect, Rng, Sim, Track, Tune};
 use std::collections::VecDeque;
 
@@ -40,6 +41,7 @@ pub struct World {
     tempers: Vec<Temper>, shot: (u32, u32), calm: f32, pub salvos: u32,
     pub route: usize, // номер в ROUTES
     lane: Option<Lane>, pub hub: Option<[f32; 4]>, // сцена «Дрифтера»: середина, радиус, полудлина машин
+    swing: Option<(Swing, [i32; 6], f32)>, pub fir: Option<[f32; 4]>, pub winds: Vec<Option<Wind>>, // маршрут Christmas: качание вокруг ёлки, где она стоит, сколько намотала каждая машина
     mix: usize, mix_t: f32, place: usize,
     pub cars: Vec<Sim>,
     ghost: Sim,
@@ -73,7 +75,7 @@ impl World {
         let mut ghost = Sim::new(rects.clone(), scale, top_view, seed ^ 0x5bd1e995);
         ghost.ghost = true;
         World {
-            driver: None, drove: None, guest: None, tempers: vec![], shot: (0, 0), calm: 4.0, salvos: 0, route: FREE, lane: None, hub: None, mix: 1, mix_t: 0.0, place: 0,
+            driver: None, drove: None, guest: None, tempers: vec![], shot: (0, 0), calm: 4.0, salvos: 0, route: FREE, lane: None, hub: None, swing: None, fir: None, winds: vec![], mix: 1, mix_t: 0.0, place: 0,
             cars: vec![Sim::new(rects, scale, top_view, seed)], ghost, path: VecDeque::new(), dist: 0.0, style: Style::Solo, fresh: true,
             slots: vec![0], backs: vec![], creep: vec![], gap: 2.4, hold: 0.0, beats: 0, drops: 0, was_follow: false, plan: 0, spacing: 1.0, rng: Rng(seed.wrapping_mul(31) | 1), seed, base: Tune::default(), rush: CALM,
         }
@@ -223,16 +225,17 @@ impl World {
         if now != self.drove {
             if let Some(c) = self.drove.and_then(|k| self.cars.get_mut(k)) { c.release(); }
             self.drove = now;
-            self.fresh = true; self.lane = None;
+            self.fresh = true; self.lane = None; self.swing = None;
         }
         let Some((k, h)) = hands else { self.guest = None; self.rest(dt, f, cursor); self.separate(dt); return };
         let mut c = self.cars.remove(k);
         c.hands = Some(h); c.letgo = false;
-        c.dodge = (0.0, 1.0); c.zones.clear();
+        c.dodge = (0.0, 1.0); c.zones.clear(); c.rail = None;
         c.step(dt, f);
         self.guest = Some([c.x, c.y, c.phi.cos() * c.v, c.phi.sin() * c.v]);
-        if !self.cars.is_empty() { self.rest(dt, f, cursor); }
+        if !self.cars.is_empty() { self.rest(dt, f, cursor); } else { self.winds.clear(); if self.route != XMAS { self.fir = None; } }
         self.cars.insert(k, c);
+        if self.winds.len() >= k { self.winds.insert(k, None); } // машина человека гирлянду не тянет
         self.separate(dt);
     }
 
@@ -288,6 +291,13 @@ impl World {
         let follow = cursor.is_some();
         let st = self.pick_style(dt, f, follow);
         if n > 1 { self.shots(dt, f, follow); } else { self.shot = (f.beats, f.drops); }
+        if self.route == XMAS && !follow {
+            self.around(dt, f);
+            self.was_follow = false;
+            return;
+        }
+        self.fir = None; self.winds.clear();
+        if self.swing.take().is_some() { self.fresh = true; self.lane = None; for c in &mut self.cars { c.regroup(); } }
         if self.route != FREE && !follow {
             self.ride(dt, f, st);
             self.was_follow = false;
@@ -322,6 +332,62 @@ impl World {
         } else {
             self.group(dt, f, cursor, changed, from_solo);
             self.fresh = false;
+        }
+    }
+
+    /// Christmas: все машины симметрично вокруг ёлки, каждая на своей гирлянде.
+    fn around(&mut self, dt: f32, f: &Features) {
+        let n = self.cars.len();
+        let (s, ky) = (self.cars[0].scale, self.cars[0].ky);
+        self.hub = None;
+        if self.lane.take().is_some() { for c in &mut self.cars { c.regroup(); } }
+        let r = self.cars[0].rects[self.place % self.cars[0].rects.len()];
+        let key = [r.x0 as i32, r.y0 as i32, r.x1 as i32, r.y1 as i32, (s * 10.0) as i32, n as i32];
+        let at = [(r.x0 + r.x1) / 2.0, (r.y0 + r.y1) / 2.0 / ky];
+        let changed = self.swing.as_ref().is_none_or(|w| w.1 != key);
+        if changed {
+            let far = (r.x1 - r.x0).min((r.y1 - r.y0) / ky) / 2.0 - s * 1.35;
+            let mut w = Swing::new(at, far, s);
+            w.start(&self.cars[0]);
+            let rate = self.swing.as_ref().map_or(0.0, |w| w.2);
+            self.swing = Some((w, key, rate));
+            for c in &mut self.cars { c.rail = None; }
+        }
+        self.fir = Some([at[0], at[1] * ky, 0.0, s]);
+        if self.guest.is_none() { self.guest = Some([at[0], at[1], 0.0, 0.0]); } // сквозь ёлку не ездят
+        self.style = if n < 2 { Style::Solo } else { Style::Carousel };
+        let tn = self.cars[0].tune;
+        let want = if f.silent { 0.0 } else { tn.speed * tn.weight.powf(-0.25) * (0.50 + 0.50 * f.intensity) };
+        let all = self.cars.iter().all(|c| c.railed());
+        let (w, _, rate) = self.swing.as_mut().unwrap();
+        *rate += (want - *rate) * (1.0 - (-dt / 0.7).exp());
+        if f.silent && *rate < 0.02 { *rate = 0.0; }
+        let rate = *rate;
+        if !w.go && (all || w.wait > 15.0) { w.go = true; }
+        let was = w.flip();
+        w.step(dt * rate);
+        let turned = w.go && was < 0.55 && w.flip() >= 0.55;
+        let lean = tn.drift * ((rate - 0.15) / 0.35).clamp(0.0, 1.0);
+        let refs: Vec<Track> = (0..n).map(|k| w.place(k, n, rate, lean)).collect();
+        let (psi, turn, go) = (w.psi(), w.turn, w.go);
+        let pl: Vec<_> = refs.iter().map(|r| [r.x, r.y]).collect();
+        if changed { self.assign(&pl); } else if !go { self.swap(&pl, (s * 2.0).powi(2), |c| c.locked < 0.3 && !c.railed()); }
+        self.winds.clear();
+        for i in 0..n {
+            let (k, dodge) = (self.slots[i], self.dodge(i, true));
+            let late = self.rng.r(0.0, 0.35);
+            let shot = turned && self.rng.f() < 0.55 * tn.fire_rate;
+            let c = &mut self.cars[i];
+            c.mute = n > 1;
+            c.set_cursor(None);
+            c.track = if f.silent { None } else { Some(refs[k]) };
+            // стала на линию: дальше точно по ней. В тишине доезжает и замирает там же, где остановилось время
+            if c.railed() || (!f.silent && c.on_rail(&refs[k])) { c.rail = Some(refs[k]); }
+            c.dodge = dodge;
+            c.tune.smoke *= 0.55; // дым не должен прятать гирлянду
+            if shot { c.pop_in(late, 0.9); }
+            c.step(dt, f);
+            self.winds.push(c.railed().then_some(Wind { psi, from: turn + std::f32::consts::TAU * k as f32 / n as f32 }));
         }
     }
 

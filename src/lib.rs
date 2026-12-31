@@ -7,6 +7,7 @@ pub mod sim;
 pub mod world;
 pub mod skins;
 pub mod stage;
+pub mod tree;
 pub mod route;
 pub mod glow;
 pub mod tyre;

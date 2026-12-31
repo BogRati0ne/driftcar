@@ -14,6 +14,7 @@ p.add_argument('--edge', type=float, default=13, help='яркость, ниже 
 p.add_argument('--gap', type=int, default=3, help='щели в контуре уже этого числа точек считаются закрытыми')
 p.add_argument('--grey', action='store_true', help='машина или антикрыло серые: фоном считается только явно зелёное и песочное')
 p.add_argument('--wheels', help='колёса в половинах длины машины: перед x,y, зад x,y, половина длины, половина ширины[,линия среза нарисованных колёс], например 0.50,0.385,-0.60,0.385,0.175,0.066')
+p.add_argument('--lights', action='store_true', help='на машине гирлянда: её лампочки будут светиться')
 p.add_argument('--preview', help='куда положить картинку для проверки')
 o = p.parse_args()
 assert re.fullmatch(r'[a-z0-9_]{1,40}', o.key), 'ключ: латинские буквы, цифры и _'
@@ -67,8 +68,9 @@ idx = d / 'index.txt'
 rows = idx.read_text('utf-8').splitlines()
 old = next((l.split('|') for l in rows if l.split('|')[0] == o.key), [])
 w = o.wheels or (old[4] if len(old) > 4 else '')  # при замене картинки колёса остаются прежними
-if w: line += f'|{w}'
-else: print('колёса не заданы: у этой машины они не будут поворачивать, см. --wheels')
+lit = '|огни' if o.lights or len(old) > 5 and old[5] == 'огни' else ''
+if w or lit: line += f'|{w}{lit}'
+if not w: print('колёса не заданы: у этой машины они не будут поворачивать, см. --wheels')
 rows = [l for l in rows if l.split('|')[0] != o.key]
 idx.write_text('\n'.join(rows + [line]) + '\n', 'utf-8')
 if o.preview:

@@ -1,5 +1,6 @@
 //! Машина с картинки (PNG, нос вправо), вид строго сверху.
 use crate::car3d::{Pose, Sprite};
+use crate::tree::{bulbs, Bulb};
 use crate::skins::{Look, Wheels, CORVETTE, CORVETTE_PAINT};
 
 /// PNG -> (ширина, высота, RGBA)
@@ -25,12 +26,12 @@ impl Mip {
     }
 }
 
-pub struct TopCar { mips: Vec<Mip>, flat: bool, wheels: Option<Wheels> }
+pub struct TopCar { mips: Vec<Mip>, flat: bool, wheels: Option<Wheels>, pub bulbs: Vec<Bulb> } // bulbs: огоньки гирлянды, в полудлинах машины
 
 fn bump(x: f32, a: f32, b: f32) -> f32 { let t = ((x - a) / (b - a)).clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) }
 
 impl TopCar {
-    pub fn new(look: &Look, wheels: Option<Wheels>) -> Self {
+    pub fn new(look: &Look, wheels: Option<Wheels>, lights: bool) -> Self {
         let (data, paint) = match look { Look::Png(d) => (*d, None), Look::Corvette(c) => (CORVETTE, Some(*c)), Look::Toon(_) => (CORVETTE, None) };
         let (w, h, d, _) = decode(data);
         let mut px: Vec<[f32; 4]> = d.chunks_exact(4).map(|c| { let a = c[3] as f32 / 255.0; [c[0] as f32 * a, c[1] as f32 * a, c[2] as f32 * a, c[3] as f32] }).collect();
@@ -56,6 +57,8 @@ impl TopCar {
         }
         // крыша Corvette нарисована выше кузова и при крене сдвигается сильнее
         let flat = !matches!(look, Look::Png(d) if !std::ptr::eq(d.as_ptr(), CORVETTE.as_ptr()));
+        let k = w as f32 / 2.0;
+        let bulbs = if lights { bulbs(&px, w, h, (w / 66).max(3)).into_iter().map(|b| Bulb { x: b.x / k - 1.0, y: (b.y - h as f32 / 2.0) / k, ..b }).collect() } else { vec![] };
         let mut mips = vec![Mip { w, h, px }];
         while mips.last().unwrap().w > 20 {
             let m = mips.last().unwrap();
@@ -67,7 +70,7 @@ impl TopCar {
             }}}
             mips.push(Mip { w, h, px });
         }
-        TopCar { mips, flat, wheels }
+        TopCar { mips, flat, wheels, bulbs }
     }
 
     pub fn sprite_size(scale: f32) -> usize { ((scale * 2.7) as usize + 8) / 2 * 2 }

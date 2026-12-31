@@ -17,8 +17,8 @@ const SPEED: f32 = 0.30;     // полудлин в секунду: прогул
 const STEP: f32 = 0.46;      // путь за пару шагов
 
 /// Картинка: ширина, высота, точки с цветом, умноженным на непрозрачность.
-struct Pic { w: usize, h: usize, px: Vec<[f32; 4]> }
-fn load(d: &[u8]) -> Pic {
+pub(crate) struct Pic { pub w: usize, pub h: usize, pub px: Vec<[f32; 4]> }
+pub(crate) fn load(d: &[u8]) -> Pic {
     let mut r = png::Decoder::new(std::io::Cursor::new(d)).read_info().expect("png");
     let mut b = vec![0; r.output_buffer_size().expect("png")];
     r.next_frame(&mut b).expect("png");
@@ -27,7 +27,7 @@ fn load(d: &[u8]) -> Pic {
 }
 impl Pic {
     /// Кусок x0..x1 в новом размере: при уменьшении среднее по площади, при увеличении плавно.
-    fn cut(&self, x0: usize, x1: usize, w: usize, h: usize, flip: bool) -> Vec<u32> {
+    pub(crate) fn cut(&self, x0: usize, x1: usize, w: usize, h: usize, flip: bool) -> Vec<u32> {
         let (kx, ky) = ((x1 - x0) as f32 / w as f32, self.h as f32 / h as f32);
         let span = |i: usize, k: f32, n: usize| -> Vec<(usize, f32)> {
             let (c, r) = ((i as f32 + 0.5) * k - 0.5, k.max(1.0));
@@ -175,7 +175,7 @@ impl Stage {
         let circle = Shot { w: n as i32, h: n as i32, px: Arc::new(c.cut(0, c.w, n, n, false)) };
         // машина вместе с тенью одной картинкой: она никуда не едет
         let mut sp = Sprite { size: 0, argb: vec![], shadow: vec![] };
-        TopCar::new(&Look::Png(include_bytes!("../addons/trueno_red.png")), crate::skins::known_wheels("trueno_red")).render(&Pose { heading: CAR[2], ..Default::default() }, u.min(s) * 0.97, &mut sp);
+        TopCar::new(&Look::Png(include_bytes!("../addons/trueno_red.png")), crate::skins::known_wheels("trueno_red"), false).render(&Pose { heading: CAR[2], ..Default::default() }, u.min(s) * 0.97, &mut sp);
         let px = sp.argb.iter().zip(&sp.shadow).map(|(a, s)| { let mut d = (*s as u32 * 105 / 255) << 24; crate::scene::over(&mut d, *a); d }).collect();
         let car = Shot { w: sp.size as i32, h: sp.size as i32, px: Arc::new(px) };
         let man = Man::new((u.min(s * 1.1) * TALL).round().max(8.0) as usize);

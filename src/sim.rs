@@ -116,6 +116,7 @@ pub struct Sim {
     pub letgo: bool, // руль уже отпустили, но машина ещё катится назад
     pub hands: Option<Hands>, was_gas: f32, scrape: f32, rub: (f32, f32), // ведёт человек; доворот вдоль стены
     pub track: Option<Track>, pub locked: f32, // 1 = стоит на своём месте в строю
+    pub rail: Option<Track>, railed: Option<[f32; 3]>, // ведут точно по линии; что осталось от прежнего хода, угла и скорости
     pub dodge: (f32, f32),                     // уклонение: добавка к рулю и множитель скорости
     pub zones: Vec<([f32; 2], f32)>,           // круги соседей
     pub ghost: bool, pub mute: bool, pub fired: Vec<f32>, pub smoke_cap: f32,
@@ -149,7 +150,7 @@ impl Sim {
         let r = rects[0];
         let (ky, kz) = if top_view { (1.0, 0.0) } else { (KY, KZ) };
         Sim {
-            feel: None, letgo: false, hands: None, was_gas: 0.0, scrape: 0.0, rub: (0.0, 0.0), track: None, locked: 0.0, dodge: (0.0, 1.0), zones: vec![], ghost: false, mute: false, fired: vec![], smoke_cap: 260.0, pad: 0.0, min_r: 0.0, carousel: false, tight: 1.0, flip: 1.0, trail: vec![], tail: vec![],
+            feel: None, letgo: false, hands: None, was_gas: 0.0, scrape: 0.0, rub: (0.0, 0.0), track: None, locked: 0.0, rail: None, railed: None, dodge: (0.0, 1.0), zones: vec![], ghost: false, mute: false, fired: vec![], smoke_cap: 260.0, pad: 0.0, min_r: 0.0, carousel: false, tight: 1.0, flip: 1.0, trail: vec![], tail: vec![],
             scale, ky, kz, rects, x: (r.x0 + r.x1) / 2.0, y: (r.y0 + r.y1) / 2.0 / ky, phi: 0.45, v: 0.0, omega: 0.0,
             beta: 0.0, yaw: 0.0, bend: 0.0, turn: 0.0, pull: 0.0, near: 0.0, evade: (0.0, 1.0), bass: 0.0, shove: [0.0; 2], cap: f32::MAX, mode: Mode::Park, timer: 0.0, in_mode: 0.0, dir: 1.0, center: [0.0; 2], radius: 1.0, angle: 0.8, dizzy: 0.0, enter: 0.0, careful: false,
             target: [0.0; 2], cursor_in: None, cur: None, cur_v: [0.0; 2], still: 0.0, slide: 0.0, anchor: [0.0; 2], home_c: [0.0; 2], roam: [0.0; 2], roam_t: 0.0, roll: 0.0, roll_v: 0.0, pitch: 0.0, pitch_v: 0.0, steer: 0.0, spin: 0.0, brake: 0.0, lights: 0.0, kick: 0.0,
@@ -584,7 +585,32 @@ impl Sim {
         let pull = (over * 6.0).clamp(-3.0, 3.0) * dt;
         self.beta -= pull; self.phi = wrap(self.phi + pull);
 
+        let dv = if self.rail.is_some() { self.follow_rail(dt, old) } else { self.railed = None; dv };
         self.body(dt, i, dv, acc, drifting, beat, drop);
+        if let Some(t) = self.rail { let k = lag(dt, 0.12); self.x += (t.x - self.x) * k; self.y += (t.y - self.y) * k; }
+    }
+
+    /// Уже стоит на линии и смотрит куда надо: можно вести точно по ней.
+    pub fn on_rail(&self, t: &Track) -> bool {
+        let d = (self.x - t.x).hypot(self.y - t.y) / self.scale;
+        d < 0.45 && if self.v < self.scale * 0.3 { true } else { self.locked > 0.7 && wrap(self.phi - t.phi).abs() < 0.22 && wrap(self.beta - t.beta).abs() < 0.35 }
+    }
+    pub fn railed(&self) -> bool { self.railed.is_some() }
+    /// Ход, угол и скорость берём с линии, а прежнюю разницу плавно сводим к нулю. Возвращает, как изменилась скорость.
+    fn follow_rail(&mut self, dt: f32, old: f32) -> f32 {
+        let t = self.rail.unwrap();
+        let mut o = self.railed.unwrap_or_else(|| {
+            let still = old < self.scale * 0.3;
+            let turn = if still { 0.0 } else { wrap(self.phi - t.phi) };
+            [turn, wrap(self.phi + self.beta - t.phi - turn - t.beta), old - t.v]
+        });
+        for v in &mut o { *v *= (-dt / 0.35).exp(); if v.abs() < 1e-4 { *v = 0.0; } }
+        self.railed = Some(o);
+        self.v = (t.v + o[2]).max(0.0); self.phi = wrap(t.phi + o[0]); self.beta = wrap(t.beta + o[1]);
+        (self.omega, self.yaw, self.bend, self.turn, self.pull) = (t.omega, t.yaw, 0.0, 0.0, 0.0);
+        // на развороте почти стоит, а колёса буксуют
+        if self.beta.abs() > 1.05 && self.mode != Mode::Park { self.kick = self.kick.max(0.45); }
+        self.v - old
     }
 
     /// Край экрана близко, а машина всё ещё едет в него: гасим то, что направлено в стену, заранее и плавно.
@@ -917,7 +943,7 @@ impl Sim {
 
     pub fn idle(&self) -> bool {
         !self.woken() && self.mode == Mode::Park && self.v == 0.0 && self.smoke.is_empty() && self.flames.is_empty() && self.sparks.is_empty() && self.pops.is_empty()
-            && self.beta.abs() < 0.01 && self.lights < 0.01 && self.brake < 0.01 && self.roll.abs() < 0.01 && self.pitch.abs() < 0.01
+            && (self.beta.abs() < 0.01 || self.rail.is_some()) && self.lights < 0.01 && self.brake < 0.01 && self.roll.abs() < 0.01 && self.pitch.abs() < 0.01
     }
 
     /// Курсором только что двинули (или слежение только включили).
@@ -938,7 +964,7 @@ impl Sim {
     pub fn pop_in(&mut self, delay: f32, power: f32) { self.pops.push((delay, power)); }
     /// Сменился режим: забыть старый манёвр и выбрать новый.
     pub fn regroup(&mut self) {
-        self.track = None; self.locked = 0.0; self.cur = None; self.pad = 0.0; self.min_r = 0.0; self.carousel = false;
+        self.track = None; self.rail = None; self.railed = None; self.locked = 0.0; self.cur = None; self.pad = 0.0; self.min_r = 0.0; self.carousel = false;
         if self.mode != Mode::Park { self.cruise(); }
     }
     /// Столкнулись на одной дуге: бросить её и уйти в сторону.
