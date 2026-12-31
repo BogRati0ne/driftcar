@@ -229,6 +229,7 @@ pub fn run() {
 
         let (mut last, mut slow) = (Instant::now(), Instant::now() - Duration::from_secs(5));
         let (mut hidden, mut topmost) = (false, true);
+        let mut lifted: Option<HWND> = None; // окно настроек, поднятое над дорогой
         let started = Instant::now();
         let mut wheel = wheel::Wheel::new(hi);
         let (mut tell, mut moved, mut driving) = (Instant::now(), None::<Instant>, None);
@@ -266,7 +267,7 @@ pub fn run() {
                 let hide = fullscreen_app(&scr);
                 if hide != hidden { hidden = hide; let _ = ShowWindow(hwnd, if hide { SW_HIDE } else { SW_SHOWNOACTIVATE }); last = Instant::now(); }
                 let fl = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
-                if SET.on_top.load(Relaxed) || wheel.on() { let _ = SetWindowPos(hwnd, HWND_TOPMOST, 0, 0, 0, 0, fl); topmost = true; }
+                if SET.on_top.load(Relaxed) || wheel.on() { let _ = SetWindowPos(hwnd, lifted.unwrap_or(HWND_TOPMOST), 0, 0, 0, 0, fl); topmost = true; }
                 else {
                     let on_desktop = ["Progman", "WorkerW"].contains(&class_of(GetForegroundWindow()).as_str());
                     if topmost && !on_desktop {
@@ -285,6 +286,15 @@ pub fn run() {
                 discord::tell((!hidden).then_some(now));
             }
             let mut hands = wheel.step(hidden, || scr.mons.iter().map(|r| [r.left, r.top, r.right, r.bottom]).collect());
+            // за рулём окно настроек лежит над дорогой и машинами, отпустили руль: возвращается на место
+            let over = if wheel.on() { panel::visible() } else { None };
+            if over != lifted {
+                let fl = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE;
+                if let Some(p) = lifted.filter(|p| IsWindow(*p).as_bool()) { let _ = SetWindowPos(p, HWND_NOTOPMOST, 0, 0, 0, 0, fl); }
+                if let Some(p) = over { let _ = SetWindowPos(p, HWND_TOPMOST, 0, 0, 0, 0, fl); let _ = SetWindowPos(hwnd, p, 0, 0, 0, 0, fl); }
+                lifted = over;
+                slow = Instant::now() - Duration::from_secs(5); // порядок остальных окон проверим сразу
+            }
             if let Some((k, h)) = &mut hands {
                 let c = play.as_ref().map_or(&sim.cars[(*k).min(sim.cars.len() - 1)], |p| &p.world.cars[0]);
                 // тянут мышкой: газ, тормоз и руль молчат, ручник остаётся
@@ -334,6 +344,7 @@ pub fn run() {
                 let h = if auto { p.game.pilot(&p.world.cars[0]) } else { h };
                 p.world.set_tune(settings::tune());
                 p.world.driver = Some((0, h));
+                if SET.test_pop.swap(false, Relaxed) { p.world.pop_now(); }
                 if wheel.bang() { p.world.cars[0].bang(); }
                 p.world.step(dt, &f, None);
                 if let Some(e) = p.game.step(dt, &h, &mut p.world.cars[0]) { p.board.event(e, &p.game); }

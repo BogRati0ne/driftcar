@@ -72,9 +72,22 @@ thread_local! {
 fn with<T>(f: impl FnOnce(&mut P) -> T) -> Option<T> { UI.with(|u| u.try_borrow_mut().ok().and_then(|mut u| u.as_mut().map(f))) }
 
 pub fn window() -> HWND { WIN.get() }
-static SHOWN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static SHOWN: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0); // открытое окно, для других потоков
 /// Открыто ли окно. Можно спрашивать из любого потока.
-pub fn is_open() -> bool { SHOWN.load(Relaxed) }
+pub fn is_open() -> bool { SHOWN.load(Relaxed) != 0 }
+/// Окно, если оно открыто и не свёрнуто. Можно звать из любого потока.
+pub unsafe fn visible() -> Option<HWND> {
+    let h = HWND(SHOWN.load(Relaxed) as _);
+    (!h.is_invalid() && IsWindowVisible(h).as_bool() && !IsIconic(h).as_bool()).then_some(h)
+}
+/// Где оно на экране.
+pub unsafe fn area() -> Option<[i32; 4]> {
+    let h = visible()?;
+    let mut q = RECT::default();
+    // видимая рамка: у обычной по краям ещё несколько прозрачных точек
+    if DwmGetWindowAttribute(h, DWMWA_EXTENDED_FRAME_BOUNDS, &mut q as *mut _ as _, std::mem::size_of::<RECT>() as u32).is_err() || q.right <= q.left { GetWindowRect(h, &mut q).ok()?; }
+    Some([q.left, q.top, q.right, q.bottom])
+}
 
 /// Открыть окно на странице `page`.
 pub unsafe fn open(page: usize) {
@@ -111,7 +124,7 @@ pub unsafe fn open(page: usize) {
     let edit = CreateWindowExW(WINDOW_EX_STYLE(0), w!("EDIT"), None, WS_CHILD | WINDOW_STYLE(ES_AUTOHSCROLL as u32), 0, 0, 10, 10, win, None, hi, None).unwrap_or_default();
     SendMessageW(edit, 0xC5, WPARAM(250), LPARAM(0)); // длина не больше
     OLD.set(SetWindowLongPtrW(edit, GWLP_WNDPROC, edit_proc as *const () as isize));
-    WIN.set(win); SHOWN.store(true, Relaxed);
+    WIN.set(win); SHOWN.store(win.0 as isize, Relaxed);
     let k = GetDpiForWindow(win).max(48) as f32 / 96.0;
     let mut p = P {
         win, edit, cv: Canvas::new(1, 1, k), w: 1.0, h: 1.0, th: theme::now(),
@@ -435,7 +448,7 @@ impl P {
             5 => {
                 b.open();
                 let q = b.row(76.0);
-                b.label(q, "Порулить самому", "Одной машиной управляешь ты, остальные её объезжают. Мышка в это время занята машиной, выйти можно по Esc.", 220.0);
+                b.label(q, "Порулить самому", "Одной машиной управляешь ты, остальные её объезжают. Мышка в это время занята машиной, выйти можно по Esc или этой же кнопкой.", 220.0);
                 b.button(Id::Drive, q, 184.0);
                 b.toggle(Id::Follow, "Ехать за курсором", "Машины гонятся за мышью, маршрут в это время отдыхает");
                 b.close();
@@ -721,8 +734,8 @@ impl P {
             Id::Pop => self.button(&q, id, "Пробный выстрел", false),
             Id::Check => self.button(&q, id, "Проверить сейчас", false),
             Id::Level(i) => self.part(&q, id, LEVELS[i].name, SET.level.load(Relaxed) == i),
-            Id::Track => { let on = SET.drive.load(Relaxed) && SET.track.load(Relaxed); self.button(&q, id, if on { "Ты на трассе" } else { "На трассу" }, true) }
-            Id::Drive => { let on = SET.drive.load(Relaxed) && !SET.track.load(Relaxed); self.button(&q, id, if on { "Ты за рулём" } else { "Сесть за руль" }, true) }
+            Id::Track => { let on = SET.drive.load(Relaxed) && SET.track.load(Relaxed); self.button(&q, id, if on { "Сойти с трассы" } else { "На трассу" }, true) }
+            Id::Drive => { let on = SET.drive.load(Relaxed) && !SET.track.load(Relaxed); self.button(&q, id, if on { "Отпустить руль" } else { "Сесть за руль" }, true) }
             Id::Repo => {
                 let hv = self.an(id, 0, (self.hover == Some(id) && !self.editing) as u8 as f32, 120.0);
                 self.cv.rect(&q, 8.0, th.well);
@@ -1072,7 +1085,10 @@ impl P {
             Id::Look(i) => { SET.look.store(i.min(2), Relaxed); self.retheme(); }
             Id::Source(i) => SET.source.store(i.min(2), Relaxed),
             Id::Follow => { SET.follow.fetch_xor(true, Relaxed); }
-            Id::Route(i) => settings::set_route(i),
+            Id::Route(i) => { // выбрали обычную поездку: с трассы сходим
+                settings::set_route(i);
+                if SET.track.swap(false, Relaxed) { SET.drive.store(false, Relaxed); }
+            }
             Id::Cars(i) => { settings::put(CARS, i as u32 + 1); }
             Id::Plan(i) => SET.plan.store(i.min(PLANS.len() - 1), Relaxed),
             Id::Screen => { self.open_menu(); return out; }
@@ -1082,7 +1098,12 @@ impl P {
             Id::Auto => { SET.auto_update.fetch_xor(true, Relaxed); }
             Id::Pop => { SET.test_pop.store(true, Relaxed); return out; }
             Id::Level(i) => SET.level.store(i.min(LEVELS.len() - 1), Relaxed),
-            Id::Drive | Id::Track => { SET.track.store(id == Id::Track, Relaxed); SET.drive.store(true, Relaxed); }
+            Id::Drive | Id::Track => { // второе нажатие возвращает к обычной поездке
+                let track = id == Id::Track;
+                let stop = SET.drive.load(Relaxed) && SET.track.load(Relaxed) == track;
+                SET.track.store(track && !stop, Relaxed);
+                SET.drive.store(!stop, Relaxed);
+            }
             Id::Reset => match self.undo.take() {
                 Some(v) => for (i, v) in v.into_iter().enumerate() { settings::put(i, v); },
                 None => {
@@ -1338,7 +1359,7 @@ unsafe extern "system" fn proc_(h: HWND, msg: u32, wp: WPARAM, l: LPARAM) -> LRE
             leave_edit();
             with(|p| p.take_repo());
             settings::save();
-            WIN.set(HWND::default()); SHOWN.store(false, Relaxed);
+            WIN.set(HWND::default()); SHOWN.store(0, Relaxed);
             if let Some(mut p) = UI.with(|u| u.borrow_mut().take()) { p.gal.rest(); GAL.set(p.gal); }
             text::drop_all();
             let f = FIELD.replace(Default::default());

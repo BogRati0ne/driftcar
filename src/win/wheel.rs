@@ -1,22 +1,23 @@
 //! «Управление»: одной машиной рулят с клавиатуры, геймпада или тянут её мышкой.
 //! Пока человек за рулём, поверх экрана лежит почти прозрачное окно: оно держит фокус и забирает мышку,
 //! поэтому щелчок не уводит в другую программу. Панель задач остаётся свободной. Выход по Esc.
+//! Окно настроек оно не накрывает: там всё нажимается и за рулём.
 //! Ушёл в другое окно сам (Alt+Tab): клавиши молчат, чтобы печатать не мешать, щелчок по полю возвращает руль.
-use super::pad;
+use super::{pad, panel};
 use super::settings::{self, CARS, SET};
 use driftcar::sim::Hands;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 use windows::core::w;
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, SetWindowRgn, RGN_OR};
+use windows::Win32::Graphics::Gdi::{CombineRgn, CreateRectRgn, DeleteObject, SetWindowRgn, RGN_DIFF, RGN_OR};
 use windows::Win32::UI::Input::KeyboardAndMouse::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 static CAR: AtomicUsize = AtomicUsize::new(0);
 static GRAB: AtomicBool = AtomicBool::new(false); // машину держат мышкой
 
-pub struct Wheel { win: HWND, on: bool, asked: Option<Instant>, held: [bool; 7], thumbs: [bool; 6], bang: bool, again: bool, fresh: bool, field: Vec<[i32; 4]> }
+pub struct Wheel { win: HWND, on: bool, asked: Option<Instant>, held: [bool; 7], thumbs: [bool; 6], bang: bool, again: bool, fresh: bool, field: Vec<[i32; 4]>, hole: Option<[i32; 4]> }
 
 unsafe extern "system" fn proc_(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
     match m {
@@ -48,7 +49,7 @@ impl Wheel {
         let win = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TOPMOST, cls, w!("DriftCar"), WS_POPUP, 0, 0, 1, 1, None, None, hi, None).unwrap_or_default();
         let _ = SetLayeredWindowAttributes(win, COLORREF(0), 1, LWA_ALPHA);
         if RegisterHotKey(win, 1, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, 0x44).is_err() { settings::log("Ctrl+Alt+D занято другой программой"); }
-        Wheel { win, on: false, asked: None, held: [true; 7], thumbs: [true; 6], bang: false, again: false, fresh: false, field: vec![] }
+        Wheel { win, on: false, asked: None, held: [true; 7], thumbs: [true; 6], bang: false, again: false, fresh: false, field: vec![], hole: None }
     }
     pub fn on(&self) -> bool { self.on }
 
@@ -63,8 +64,8 @@ impl Wheel {
             }
             return None;
         }
-        let f = field();
-        if f != self.field { self.cover(f); }
+        let (f, hole) = (field(), panel::area());
+        if (&f, hole) != (&self.field, self.hole) { self.cover(f, hole); }
         if !self.on {
             self.on = true; self.asked = Some(Instant::now()); self.held = [true; 7]; self.thumbs = [true; 6]; self.again = false; self.fresh = false;
             let _ = ShowWindow(self.win, SW_SHOW);
@@ -101,15 +102,16 @@ impl Wheel {
         }
         Some((CAR.load(Relaxed), h))
     }
-    /// Накрыть места, где ездят машины.
-    unsafe fn cover(&mut self, f: Vec<[i32; 4]>) {
+    /// Накрыть места, где ездят машины, кроме окна настроек.
+    unsafe fn cover(&mut self, f: Vec<[i32; 4]>, hole: Option<[i32; 4]>) {
         let (x, y) = (f.iter().map(|q| q[0]).min().unwrap_or(0), f.iter().map(|q| q[1]).min().unwrap_or(0));
         let (r, b) = (f.iter().map(|q| q[2]).max().unwrap_or(1), f.iter().map(|q| q[3]).max().unwrap_or(1));
         let all = CreateRectRgn(0, 0, 0, 0);
-        for q in &f { let one = CreateRectRgn(q[0] - x, q[1] - y, q[2] - x, q[3] - y); CombineRgn(all, all, one, RGN_OR); let _ = DeleteObject(one); }
-        let _ = SetWindowPos(self.win, HWND_TOPMOST, x, y, r - x, b - y, SWP_NOACTIVATE);
+        for (q, how) in f.iter().map(|q| (q, RGN_OR)).chain(hole.iter().map(|q| (q, RGN_DIFF))) { let one = CreateRectRgn(q[0] - x, q[1] - y, q[2] - x, q[3] - y); CombineRgn(all, all, one, how); let _ = DeleteObject(one); }
+        // уже за рулём: порядок окон не трогаем, иначе окно руля встанет над дорогой
+        let _ = SetWindowPos(self.win, HWND_TOPMOST, x, y, r - x, b - y, if self.on { SWP_NOACTIVATE | SWP_NOZORDER } else { SWP_NOACTIVATE });
         SetWindowRgn(self.win, all, false); // область теперь принадлежит окну
-        self.field = f;
+        (self.field, self.hole) = (f, hole);
     }
     /// Где рука, если машину тянут.
     pub unsafe fn hand(&self) -> Option<POINT> {
