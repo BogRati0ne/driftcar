@@ -51,7 +51,7 @@ GitHub Actions соберёт `DriftCar.exe` и опубликует выпус�
 Новая версия программы не нужна, скины живут отдельно, в папке `addons`:
 
 ```
-python3 tools/add_skin.py картинка.png ключ "Название/вторая строка" --size 1.0
+python3 tools/add_skin.py картинка.png ключ "Название/вторая строка" --size 1.0 --wheels 0.50,0.385,-0.60,0.385,0.175,0.066
 git add addons && git commit -m "Скин: ..." && git push
 ```
 

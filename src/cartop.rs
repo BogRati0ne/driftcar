@@ -1,6 +1,6 @@
 //! Машина с картинки (PNG, нос вправо), вид строго сверху.
 use crate::car3d::{Pose, Sprite};
-use crate::skins::{Look, CORVETTE, CORVETTE_PAINT};
+use crate::skins::{Look, Wheels, CORVETTE, CORVETTE_PAINT};
 
 /// PNG -> (ширина, высота, RGBA)
 fn decode(d: &[u8]) -> (usize, usize, Vec<u8>, usize) {
@@ -25,12 +25,12 @@ impl Mip {
     }
 }
 
-pub struct TopCar { mips: Vec<Mip>, flat: bool }
+pub struct TopCar { mips: Vec<Mip>, flat: bool, wheels: Option<Wheels> }
 
 fn bump(x: f32, a: f32, b: f32) -> f32 { let t = ((x - a) / (b - a)).clamp(0.0, 1.0); t * t * (3.0 - 2.0 * t) }
 
 impl TopCar {
-    pub fn new(look: &Look) -> Self {
+    pub fn new(look: &Look, wheels: Option<Wheels>) -> Self {
         let (data, paint) = match look { Look::Png(d) => (*d, None), Look::Corvette(c) => (CORVETTE, Some(*c)), Look::Toon(_) => (CORVETTE, None) };
         let (w, h, d, _) = decode(data);
         let mut px: Vec<[f32; 4]> = d.chunks_exact(4).map(|c| { let a = c[3] as f32 / 255.0; [c[0] as f32 * a, c[1] as f32 * a, c[2] as f32 * a, c[3] as f32] }).collect();
@@ -45,7 +45,16 @@ impl TopCar {
                 }
             }
         }
-        // отдельные колёса нужны только машине, нарисованной строго сверху
+        // свои колёса машина рисует сама, поэтому нарисованные на картинке стираем, а край крыла обводим
+        if let Some(o) = wheels.filter(|o| o.cut > 0.0) {
+            let k = w as f32 / 2.0;
+            for (i, p) in px.iter_mut().enumerate() {
+                let (x, y) = (((i % w) as f32 + 0.5) / k - 1.0, (((i / w) as f32 + 0.5 - h as f32 / 2.0) / k).abs());
+                if y < o.cut - 0.012 || !(x - o.front[0]).abs().min((x - o.rear[0]).abs()).lt(&(o.size[0] + 0.05)) { continue; }
+                *p = if y > o.cut { [0.0; 4] } else { let a = p[3]; [a * 0.05, a * 0.05, a * 0.06, a] };
+            }
+        }
+        // крыша Corvette нарисована выше кузова и при крене сдвигается сильнее
         let flat = !matches!(look, Look::Png(d) if !std::ptr::eq(d.as_ptr(), CORVETTE.as_ptr()));
         let mut mips = vec![Mip { w, h, px }];
         while mips.last().unwrap().w > 20 {
@@ -58,7 +67,7 @@ impl TopCar {
             }}}
             mips.push(Mip { w, h, px });
         }
-        TopCar { mips, flat }
+        TopCar { mips, flat, wheels }
     }
 
     pub fn sprite_size(scale: f32) -> usize { ((scale * 2.7) as usize + 8) / 2 * 2 }
@@ -105,13 +114,19 @@ impl TopCar {
                 if c[3] < 254.0 {
                     // под кузовом: вывернутые передние колёса и свет стоп-сигналов
                     let mut under = [0.0f32; 4];
-                    for (wx, turn) in [(0.50f32, true), (-0.60, false)] {
-                        if !self.flat { break; }
-                        let (dx, dy) = (lx - wx, ly - 0.385 * ly.signum());
+                    if let Some(o) = &self.wheels { for ([wx, wy], turn) in [(o.front, true), (o.rear, false)] {
+                        let (dx, dy) = (lx - wx, ly - wy * ly.signum());
                         let (dx, dy) = if turn { (dx * cc + dy * ss, -dx * ss + dy * cc) } else { (dx, dy) };
-                        if dx.abs() < 0.175 && dy.abs() < 0.066 { let g = if (dx * 26.0).sin() > 0.55 { 52.0 } else { 27.0 }; under = [g, g, g + 3.0, 255.0]; }
-                    }
-                    if pose.brake > 0.02 && lx < -0.9 {
+                        // шина со скруглёнными углами: тёмные боковины, на протекторе две продольные канавки и поперечные шашки
+                        let (ex, ey) = (o.size[0] - dx.abs(), o.size[1] - dy.abs());
+                        const R: f32 = 0.028;
+                        if ex > 0.0 && ey > 0.0 && (R - ex).max(0.0).hypot((R - ey).max(0.0)) < R {
+                            let rib = dy.abs() / o.size[1];
+                            let g = if ex.min(ey) < 0.013 { 17.0 } else if (rib - 0.36).abs() < 0.09 { 24.0 } else if (dx * 52.0 + rib * 1.6).sin() > 0.45 { 60.0 } else { 38.0 };
+                            under = [g, g, g + 3.0, 255.0];
+                        }
+                    } }
+                    if self.flat && pose.brake > 0.02 && lx < -0.9 {
                         let d = ((lx + 1.0) / 0.10).powi(2) + ((ly.abs() - 0.27) / 0.13).powi(2);
                         let a = (1.0 - d).max(0.0) * pose.brake * 235.0;
                         if a > under[3] { under = [a, a * 0.16, a * 0.10, a]; }

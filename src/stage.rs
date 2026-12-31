@@ -175,7 +175,7 @@ impl Stage {
         let circle = Shot { w: n as i32, h: n as i32, px: Arc::new(c.cut(0, c.w, n, n, false)) };
         // машина вместе с тенью одной картинкой: она никуда не едет
         let mut sp = Sprite { size: 0, argb: vec![], shadow: vec![] };
-        TopCar::new(&Look::Png(include_bytes!("../addons/trueno_red.png"))).render(&Pose { heading: CAR[2], ..Default::default() }, u.min(s) * 0.97, &mut sp);
+        TopCar::new(&Look::Png(include_bytes!("../addons/trueno_red.png")), crate::skins::known_wheels("trueno_red")).render(&Pose { heading: CAR[2], ..Default::default() }, u.min(s) * 0.97, &mut sp);
         let px = sp.argb.iter().zip(&sp.shadow).map(|(a, s)| { let mut d = (*s as u32 * 105 / 255) << 24; crate::scene::over(&mut d, *a); d }).collect();
         let car = Shot { w: sp.size as i32, h: sp.size as i32, px: Arc::new(px) };
         let man = Man::new((u.min(s * 1.1) * TALL).round().max(8.0) as usize);

@@ -13,10 +13,15 @@ p.add_argument('--hole', action='append', default=[], metavar='X0,Y0,X1,Y1', hel
 p.add_argument('--edge', type=float, default=13, help='яркость, ниже которой это уже чёрный контур машины: 13, если тень вокруг густая, 27, если контур светлее')
 p.add_argument('--gap', type=int, default=3, help='щели в контуре уже этого числа точек считаются закрытыми')
 p.add_argument('--grey', action='store_true', help='машина или антикрыло серые: фоном считается только явно зелёное и песочное')
+p.add_argument('--wheels', help='колёса в половинах длины машины: перед x,y, зад x,y, половина длины, половина ширины[,линия среза нарисованных колёс], например 0.50,0.385,-0.60,0.385,0.175,0.066')
 p.add_argument('--preview', help='куда положить картинку для проверки')
 o = p.parse_args()
 assert re.fullmatch(r'[a-z0-9_]{1,40}', o.key), 'ключ: латинские буквы, цифры и _'
 assert '|' not in o.name and 0.5 <= o.size <= 1.5
+
+if o.wheels:
+    n = [float(v) for v in o.wheels.split(',')]
+    assert len(n) in (6, 7) and all(abs(v) <= 1 for v in n), 'в --wheels нужно 6 или 7 чисел от -1 до 1'
 
 im = Image.open(o.image)
 a = np.array(im.convert('RGBA')).astype(np.float32)
@@ -59,7 +64,12 @@ f = d / f'{o.key}.png'
 out.save(f, optimize=True)
 line = f'{o.key}|{o.name}|{o.size}|{hashlib.sha256(f.read_bytes()).hexdigest()}'
 idx = d / 'index.txt'
-rows = [l for l in idx.read_text('utf-8').splitlines() if l.split('|')[0] != o.key]
+rows = idx.read_text('utf-8').splitlines()
+old = next((l.split('|') for l in rows if l.split('|')[0] == o.key), [])
+w = o.wheels or (old[4] if len(old) > 4 else '')  # при замене картинки колёса остаются прежними
+if w: line += f'|{w}'
+else: print('колёса не заданы: у этой машины они не будут поворачивать, см. --wheels')
+rows = [l for l in rows if l.split('|')[0] != o.key]
 idx.write_text('\n'.join(rows + [line]) + '\n', 'utf-8')
 if o.preview:
     s = Image.new('RGBA', (out.width * 2 + 40, out.height * 2 + 40), (120, 150, 110, 255))

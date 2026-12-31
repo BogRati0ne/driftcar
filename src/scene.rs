@@ -158,7 +158,7 @@ impl Scene {
 
         // --- машины: каждая рисуется в свой спрайт, если их много — в несколько потоков ---
         let skins: Vec<usize> = (0..cars.len()).map(|i| self.skins[i % self.skins.len()]).collect();
-        for &k in &skins { if !is_toon(k) && !self.tops.iter().any(|t| t.0 == k) { self.tops.push((k, TopCar::new(&skin_of(k).look))); } }
+        for &k in &skins { if !is_toon(k) && !self.tops.iter().any(|t| t.0 == k) { self.tops.push((k, TopCar::new(&skin_of(k).look, skin_of(k).wheels))); } }
         while self.slots.len() < cars.len() { self.slots.push(Slot { car: CarRenderer::new(), sprite: Sprite { size: 0, argb: vec![], shadow: vec![] }, at: IRect::EMPTY }); }
         let (tops, cam) = (&self.tops, camera(self.top_view));
         let draw = |sim: &Sim, slot: &mut Slot, skin: usize| {
