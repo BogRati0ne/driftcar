@@ -37,7 +37,7 @@ dependencies = [
 
 [[package]]
 name = "drift-car"
-version = "0.5.12"
+version = "0.5.13"
 dependencies = [
  "png",
  "windows",
